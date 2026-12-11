@@ -1,19 +1,28 @@
 
 import os
-import asyncio
+from aiohttp import web
+from dotenv import load_dotenv
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
 from aiogram.types import (
-    Message, CallbackQuery,
-    InlineKeyboardMarkup, InlineKeyboardButton
+    Message,
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton
 )
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler
+
+load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
+WEBHOOK_URL = os.getenv("RENDER_EXTERNAL_URL")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
 
-bot = Bot(token=TOKEN)
+WEBHOOK_PATH = "/telegram/webhook"
+
 dp = Dispatcher()
 
-# Каталог для первого запуска
 GIFTS = [
     "Зайчик",
     "Роза",
@@ -79,8 +88,15 @@ async def show_gifts(callback: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("gift_"))
 async def choose_gift(callback: CallbackQuery):
-    index = int(callback.data.split("_")[1])
-    gift = GIFTS[index]
+    try:
+        index = int(callback.data.split("_")[1])
+        gift = GIFTS[index]
+    except (ValueError, IndexError):
+        await callback.answer(
+            "Подарок не найден",
+            show_alert=True
+        )
+        return
 
     user_search[callback.from_user.id] = {
         "gift": gift
@@ -91,17 +107,16 @@ async def choose_gift(callback: CallbackQuery):
         "Теперь выбери модель, фон и узор. "
         "Эти фильтры добавим следующим этапом.",
         reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[
-                InlineKeyboardButton(
+            inline_keyboard=[
+                [InlineKeyboardButton(
                     text="🔎 Продолжить",
                     callback_data="search"
-                )
-            ], [
-                InlineKeyboardButton(
+                )],
+                [InlineKeyboardButton(
                     text="⬅️ Назад",
                     callback_data="gifts"
-                )
-            ]]
+                )]
+            ]
         )
     )
     await callback.answer()
@@ -136,12 +151,54 @@ async def about(callback: CallbackQuery):
     await callback.answer()
 
 
-async def main():
-    if not TOKEN:
-        raise RuntimeError("Не задан BOT_TOKEN в Render")
+async def on_startup(bot: Bot):
+    await bot.set_webhook(
+        url=f"{WEBHOOK_URL}{WEBHOOK_PATH}",
+        secret_token=WEBHOOK_SECRET or None
+    )
 
-    await dp.start_polling(bot)
+
+async def on_shutdown(bot: Bot):
+    await bot.delete_webhook()
+    await bot.session.close()
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("Не задан BOT_TOKEN")
+
+    if not WEBHOOK_URL:
+        raise RuntimeError(
+            "Render не передал RENDER_EXTERNAL_URL"
+        )
+
+    bot = Bot(token=TOKEN)
+
+    app = web.Application()
+
+    SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        secret_token=WEBHOOK_SECRET or None
+    ).register(app, path=WEBHOOK_PATH)
+
+    async def startup(app):
+        await on_startup(bot)
+
+    async def shutdown(app):
+        await on_shutdown(bot)
+
+    app.on_startup.append(startup)
+    app.on_shutdown.append(shutdown)
+
+    port = int(os.getenv("PORT", "10000"))
+
+    web.run_app(
+        app,
+        host="0.0.0.0",
+        port=port
+    )
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
